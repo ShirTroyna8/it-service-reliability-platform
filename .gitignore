@@ -246,3 +246,9 @@ data/processed/
 # Logs
 *.log
 logs/
+
+# Temporary test datasets
+data/sample/incidents_test.csv
+
+# Temporary test outputs
+data/processed_test/
