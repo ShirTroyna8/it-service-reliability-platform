@@ -27,12 +27,16 @@ def run_ingestion(input_path, output_dir):
 
     # Read and validate source CSV
     try:
-        with input_path.open("r", encoding="utf-8", newline="") as file:
+        with input_path.open(
+            "r", encoding="utf-8", newline=""
+        ) as file:
             reader = csv.DictReader(file)
             fieldnames = reader.fieldnames
 
             if not fieldnames:
-                raise ValueError("Input CSV is empty or has no header.")
+                raise ValueError(
+                    "Input CSV is empty or has no header."
+                )
 
             for row in reader:
                 errors = validate_incident(row)
@@ -51,22 +55,34 @@ def run_ingestion(input_path, output_dir):
         logger.exception("Failed to read or validate input file.")
         raise
 
-    # Write valid records
+    # Write valid and rejected records
     valid_path = output_dir / "valid_incidents.csv"
-
-    with valid_path.open("w", encoding="utf-8", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(valid_records)
-
-    # Write rejected records
     rejected_path = output_dir / "rejected_incidents.csv"
+
     rejected_fields = fieldnames + ["validation_errors"]
 
-    with rejected_path.open("w", encoding="utf-8", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=rejected_fields)
-        writer.writeheader()
-        writer.writerows(rejected_records)
+    try:
+        with valid_path.open(
+            "w", encoding="utf-8", newline=""
+        ) as file:
+            writer = csv.DictWriter(file, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(valid_records)
+
+        with rejected_path.open(
+            "w", encoding="utf-8", newline=""
+        ) as file:
+            writer = csv.DictWriter(
+                file, fieldnames=rejected_fields
+            )
+            writer.writeheader()
+            writer.writerows(rejected_records)
+
+    except OSError:
+        logger.exception(
+            "Failed to write ingestion output files."
+        )
+        raise
 
     # Calculate quality metrics
     total = len(valid_records) + len(rejected_records)
