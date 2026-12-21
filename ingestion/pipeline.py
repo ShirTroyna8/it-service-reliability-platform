@@ -10,8 +10,21 @@ from ingestion.validators import validate_incident
 logger = logging.getLogger(__name__)
 
 
+def write_csv(records, fieldnames, file_path):
+    """Write records to a CSV file."""
+
+    with file_path.open(
+        "w", encoding="utf-8", newline=""
+    ) as file:
+        writer = csv.DictWriter(
+            file, fieldnames=fieldnames
+        )
+        writer.writeheader()
+        writer.writerows(records)
+
+
 def run_ingestion(input_path, output_dir):
-    """Read, validate, and separate incident records."""
+    """Read, validate, and safely publish incident records."""
 
     input_path = Path(input_path)
     output_dir = Path(output_dir)
@@ -45,9 +58,7 @@ def run_ingestion(input_path, output_dir):
                     rejected_row = row.copy()
                     rejected_row["validation_errors"] = "; ".join(errors)
                     rejected_records.append(rejected_row)
-
                     rejection_reasons.update(errors)
-
                 else:
                     valid_records.append(row)
 
@@ -55,34 +66,49 @@ def run_ingestion(input_path, output_dir):
         logger.exception("Failed to read or validate input file.")
         raise
 
-    # Write valid and rejected records
+    # Define final and temporary output paths
     valid_path = output_dir / "valid_incidents.csv"
     rejected_path = output_dir / "rejected_incidents.csv"
+
+    valid_temp_path = output_dir / "valid_incidents.csv.tmp"
+    rejected_temp_path = output_dir / "rejected_incidents.csv.tmp"
 
     rejected_fields = fieldnames + ["validation_errors"]
 
     try:
-        with valid_path.open(
-            "w", encoding="utf-8", newline=""
-        ) as file:
-            writer = csv.DictWriter(file, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(valid_records)
+        # Write both temporary files first
+        write_csv(
+            valid_records,
+            fieldnames,
+            valid_temp_path
+        )
 
-        with rejected_path.open(
-            "w", encoding="utf-8", newline=""
-        ) as file:
-            writer = csv.DictWriter(
-                file, fieldnames=rejected_fields
-            )
-            writer.writeheader()
-            writer.writerows(rejected_records)
+        write_csv(
+            rejected_records,
+            rejected_fields,
+            rejected_temp_path
+        )
+
+        # Publish the completed files
+        valid_temp_path.replace(valid_path)
+        rejected_temp_path.replace(rejected_path)
 
     except OSError:
         logger.exception(
-            "Failed to write ingestion output files."
+            "Failed to write or publish ingestion output files."
         )
         raise
+
+    finally:
+        # Clean up temporary files if they still exist
+        for temp_path in (valid_temp_path, rejected_temp_path):
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                logger.exception(
+                    "Failed to clean up temporary file: %s",
+                    temp_path
+                )
 
     # Calculate quality metrics
     total = len(valid_records) + len(rejected_records)

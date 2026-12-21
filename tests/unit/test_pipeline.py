@@ -1,11 +1,12 @@
+
 import csv
+import pytest
 
 from ingestion.pipeline import run_ingestion
 
 
-def test_pipeline_accepts_valid_records(tmp_path):
+def create_input_file(tmp_path, record=None):
     input_file = tmp_path / "input.csv"
-    output_dir = tmp_path / "output"
 
     fieldnames = [
         "incident_id",
@@ -17,20 +18,30 @@ def test_pipeline_accepts_valid_records(tmp_path):
         "resolution_time_minutes",
     ]
 
-    record = {
-        "incident_id": "INC-TEST-001",
-        "timestamp": "2026-12-21T10:00:00+00:00",
-        "service_name": "authentication-service",
-        "severity": "high",
-        "team": "NOC",
-        "status": "resolved",
-        "resolution_time_minutes": "30",
-    }
+    if record is None:
+        record = {
+            "incident_id": "INC-TEST-001",
+            "timestamp": "2026-12-21T10:00:00+00:00",
+            "service_name": "authentication-service",
+            "severity": "high",
+            "team": "NOC",
+            "status": "resolved",
+            "resolution_time_minutes": "30",
+        }
 
-    with input_file.open("w", encoding="utf-8", newline="") as file:
+    with input_file.open(
+        "w", encoding="utf-8", newline=""
+    ) as file:
         writer = csv.DictWriter(file, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerow(record)
+
+    return input_file
+
+
+def test_pipeline_accepts_valid_records(tmp_path):
+    input_file = create_input_file(tmp_path)
+    output_dir = tmp_path / "output"
 
     run_ingestion(input_file, output_dir)
 
@@ -49,19 +60,6 @@ def test_pipeline_accepts_valid_records(tmp_path):
 
 
 def test_pipeline_rejects_invalid_records(tmp_path):
-    input_file = tmp_path / "input.csv"
-    output_dir = tmp_path / "output"
-
-    fieldnames = [
-        "incident_id",
-        "timestamp",
-        "service_name",
-        "severity",
-        "team",
-        "status",
-        "resolution_time_minutes",
-    ]
-
     record = {
         "incident_id": "INC-TEST-002",
         "timestamp": "2026-12-21T10:00:00+00:00",
@@ -72,10 +70,8 @@ def test_pipeline_rejects_invalid_records(tmp_path):
         "resolution_time_minutes": "30",
     }
 
-    with input_file.open("w", encoding="utf-8", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerow(record)
+    input_file = create_input_file(tmp_path, record)
+    output_dir = tmp_path / "output"
 
     run_ingestion(input_file, output_dir)
 
@@ -86,8 +82,6 @@ def test_pipeline_rejects_invalid_records(tmp_path):
 
     assert len(rejected_records) == 1
     assert "Invalid severity" in rejected_records[0]["validation_errors"]
-
-import pytest
 
 
 def test_pipeline_raises_error_for_missing_file(tmp_path):
@@ -104,49 +98,83 @@ def test_pipeline_raises_error_for_empty_file(tmp_path):
 
     input_file.write_text("", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="Input CSV is empty or has no header"):
+    with pytest.raises(
+        ValueError,
+        match="Input CSV is empty or has no header"
+    ):
         run_ingestion(input_file, output_dir)
 
+
 def test_pipeline_raises_error_when_output_write_fails(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, caplog
 ):
-    input_file = tmp_path / "input.csv"
+    input_file = create_input_file(tmp_path)
     output_dir = tmp_path / "output"
-
-    fieldnames = [
-        "incident_id",
-        "timestamp",
-        "service_name",
-        "severity",
-        "team",
-        "status",
-        "resolution_time_minutes",
-    ]
-
-    record = {
-        "incident_id": "INC-TEST-003",
-        "timestamp": "2026-12-21T10:00:00+00:00",
-        "service_name": "authentication-service",
-        "severity": "high",
-        "team": "NOC",
-        "status": "resolved",
-        "resolution_time_minutes": "30",
-    }
-
-    with input_file.open("w", encoding="utf-8", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerow(record)
 
     original_open = type(output_dir).open
 
     def failing_open(path, *args, **kwargs):
-        if path.name == "valid_incidents.csv":
-            raise PermissionError("Simulated write permission error")
+        if path.name == "valid_incidents.csv.tmp":
+            raise PermissionError(
+                "Simulated write permission error"
+            )
+
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(
+        type(output_dir), "open", failing_open
+    )
+
+    with pytest.raises(
+        PermissionError,
+        match="Simulated write permission error"
+    ):
+        run_ingestion(input_file, output_dir)
+
+    assert (
+        "Failed to write or publish ingestion output files."
+        in caplog.text
+    )
+
+    assert not (
+        output_dir / "valid_incidents.csv.tmp"
+    ).exists()
+
+    assert not (
+        output_dir / "rejected_incidents.csv.tmp"
+    ).exists()
+
+def test_pipeline_preserves_existing_outputs_when_write_fails(
+    tmp_path, monkeypatch
+):
+    input_file = create_input_file(tmp_path)
+    output_dir = tmp_path / "output"
+    output_dir.mkdir()
+
+    valid_path = output_dir / "valid_incidents.csv"
+    rejected_path = output_dir / "rejected_incidents.csv"
+
+    old_valid_content = "old valid data\n"
+    old_rejected_content = "old rejected data\n"
+
+    valid_path.write_text(old_valid_content, encoding="utf-8")
+    rejected_path.write_text(old_rejected_content, encoding="utf-8")
+
+    original_open = type(output_dir).open
+
+    def failing_open(path, *args, **kwargs):
+        if path.name == "valid_incidents.csv.tmp":
+            raise PermissionError("Simulated write failure")
 
         return original_open(path, *args, **kwargs)
 
     monkeypatch.setattr(type(output_dir), "open", failing_open)
 
-    with pytest.raises(PermissionError, match="Simulated write permission error"):
+    with pytest.raises(PermissionError):
         run_ingestion(input_file, output_dir)
+
+    assert valid_path.read_text(encoding="utf-8") == old_valid_content
+    assert rejected_path.read_text(encoding="utf-8") == old_rejected_content
+
+    assert not (output_dir / "valid_incidents.csv.tmp").exists()
+    assert not (output_dir / "rejected_incidents.csv.tmp").exists()
