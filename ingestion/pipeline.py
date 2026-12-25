@@ -24,7 +24,7 @@ def write_csv(records, fieldnames, file_path):
 
 
 def run_ingestion(input_path, output_dir):
-    """Read, validate, and safely publish incident records."""
+    """Read, validate, deduplicate, and safely publish incident records."""
 
     input_path = Path(input_path)
     output_dir = Path(output_dir)
@@ -37,8 +37,9 @@ def run_ingestion(input_path, output_dir):
     valid_records = []
     rejected_records = []
     rejection_reasons = Counter()
+    seen_incident_ids = set()
 
-    # Read and validate source CSV
+    # Read, validate, and deduplicate source records
     try:
         with input_path.open(
             "r", encoding="utf-8", newline=""
@@ -54,16 +55,30 @@ def run_ingestion(input_path, output_dir):
             for row in reader:
                 errors = validate_incident(row)
 
+                incident_id = row.get("incident_id")
+
+                # Check for duplicates independently of validation errors
+                if (
+                    incident_id
+                    and incident_id in seen_incident_ids
+                ):
+                    errors.append("Duplicate incident_id")
+
                 if errors:
                     rejected_row = row.copy()
                     rejected_row["validation_errors"] = "; ".join(errors)
+
                     rejected_records.append(rejected_row)
                     rejection_reasons.update(errors)
+
                 else:
                     valid_records.append(row)
+                    seen_incident_ids.add(incident_id)
 
     except Exception:
-        logger.exception("Failed to read or validate input file.")
+        logger.exception(
+            "Failed to read or validate input file."
+        )
         raise
 
     # Define final and temporary output paths
@@ -101,7 +116,10 @@ def run_ingestion(input_path, output_dir):
 
     finally:
         # Clean up temporary files if they still exist
-        for temp_path in (valid_temp_path, rejected_temp_path):
+        for temp_path in (
+            valid_temp_path,
+            rejected_temp_path
+        ):
             try:
                 temp_path.unlink(missing_ok=True)
             except OSError:
@@ -115,8 +133,13 @@ def run_ingestion(input_path, output_dir):
     accepted = len(valid_records)
     rejected = len(rejected_records)
 
-    acceptance_rate = accepted / total * 100 if total else 0
-    rejection_rate = rejected / total * 100 if total else 0
+    acceptance_rate = (
+        accepted / total * 100 if total else 0
+    )
+
+    rejection_rate = (
+        rejected / total * 100 if total else 0
+    )
 
     # Print ingestion report
     print("\n=== DATA QUALITY REPORT ===")
@@ -148,7 +171,9 @@ def run_ingestion(input_path, output_dir):
             rejected
         )
 
-    logger.info("Ingestion process completed successfully.")
+    logger.info(
+        "Ingestion process completed successfully."
+    )
 
 
 if __name__ == "__main__":
@@ -160,7 +185,12 @@ if __name__ == "__main__":
 
     project_root = Path(__file__).resolve().parent.parent
 
-    input_file = project_root / "data" / "sample" / "incidents.csv"
-    output_directory = project_root / "data" / "processed"
+    input_file = (
+        project_root / "data" / "sample" / "incidents.csv"
+    )
+
+    output_directory = (
+        project_root / "data" / "processed"
+    )
 
     run_ingestion(input_file, output_directory)

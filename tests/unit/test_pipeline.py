@@ -178,3 +178,127 @@ def test_pipeline_preserves_existing_outputs_when_write_fails(
 
     assert not (output_dir / "valid_incidents.csv.tmp").exists()
     assert not (output_dir / "rejected_incidents.csv.tmp").exists()
+
+
+def test_pipeline_rejects_duplicate_incident_ids(tmp_path):
+    input_file = tmp_path / "input.csv"
+    output_dir = tmp_path / "output"
+
+    fieldnames = [
+        "incident_id",
+        "timestamp",
+        "service_name",
+        "severity",
+        "team",
+        "status",
+        "resolution_time_minutes",
+    ]
+
+    records = [
+        {
+            "incident_id": "INC-001",
+            "timestamp": "2026-12-21T10:00:00+00:00",
+            "service_name": "authentication-service",
+            "severity": "high",
+            "team": "NOC",
+            "status": "resolved",
+            "resolution_time_minutes": "30",
+        },
+        {
+            "incident_id": "INC-001",
+            "timestamp": "2026-12-21T10:05:00+00:00",
+            "service_name": "authentication-service",
+            "severity": "high",
+            "team": "NOC",
+            "status": "resolved",
+            "resolution_time_minutes": "35",
+        },
+    ]
+
+    with input_file.open(
+        "w", encoding="utf-8", newline=""
+    ) as file:
+        writer = csv.DictWriter(file, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(records)
+
+    run_ingestion(input_file, output_dir)
+
+    with (output_dir / "valid_incidents.csv").open(
+        "r", encoding="utf-8", newline=""
+    ) as file:
+        valid_records = list(csv.DictReader(file))
+
+    with (output_dir / "rejected_incidents.csv").open(
+        "r", encoding="utf-8", newline=""
+    ) as file:
+        rejected_records = list(csv.DictReader(file))
+
+    assert len(valid_records) == 1
+    assert len(rejected_records) == 1
+
+    assert valid_records[0]["incident_id"] == "INC-001"
+
+    assert (
+        "Duplicate incident_id"
+        in rejected_records[0]["validation_errors"]
+    )
+
+
+def test_pipeline_records_all_rejection_reasons_for_duplicate_invalid_record(
+    tmp_path,
+):
+    input_file = tmp_path / "input.csv"
+    output_dir = tmp_path / "output"
+
+    fieldnames = [
+        "incident_id",
+        "timestamp",
+        "service_name",
+        "severity",
+        "team",
+        "status",
+        "resolution_time_minutes",
+    ]
+
+    records = [
+        {
+            "incident_id": "INC-001",
+            "timestamp": "2026-12-21T10:00:00+00:00",
+            "service_name": "authentication-service",
+            "severity": "high",
+            "team": "NOC",
+            "status": "resolved",
+            "resolution_time_minutes": "30",
+        },
+        {
+            "incident_id": "INC-001",
+            "timestamp": "2026-12-21T10:05:00+00:00",
+            "service_name": "authentication-service",
+            "severity": "urgent",
+            "team": "NOC",
+            "status": "resolved",
+            "resolution_time_minutes": "35",
+        },
+    ]
+
+    with input_file.open(
+        "w", encoding="utf-8", newline=""
+    ) as file:
+        writer = csv.DictWriter(file, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(records)
+
+    run_ingestion(input_file, output_dir)
+
+    with (output_dir / "rejected_incidents.csv").open(
+        "r", encoding="utf-8", newline=""
+    ) as file:
+        rejected_records = list(csv.DictReader(file))
+
+    assert len(rejected_records) == 1
+
+    errors = rejected_records[0]["validation_errors"]
+
+    assert "Invalid severity" in errors
+    assert "Duplicate incident_id" in errors
