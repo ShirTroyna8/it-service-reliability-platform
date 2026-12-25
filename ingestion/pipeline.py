@@ -16,15 +16,13 @@ def write_csv(records, fieldnames, file_path):
     with file_path.open(
         "w", encoding="utf-8", newline=""
     ) as file:
-        writer = csv.DictWriter(
-            file, fieldnames=fieldnames
-        )
+        writer = csv.DictWriter(file, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(records)
 
 
 def run_ingestion(input_path, output_dir):
-    """Read, validate, deduplicate, and safely publish incident records."""
+    """Read, validate, deduplicate, and publish incident records."""
 
     input_path = Path(input_path)
     output_dir = Path(output_dir)
@@ -39,7 +37,6 @@ def run_ingestion(input_path, output_dir):
     rejection_reasons = Counter()
     seen_incident_ids = set()
 
-    # Read, validate, and deduplicate source records
     try:
         with input_path.open(
             "r", encoding="utf-8", newline=""
@@ -54,10 +51,8 @@ def run_ingestion(input_path, output_dir):
 
             for row in reader:
                 errors = validate_incident(row)
-
                 incident_id = row.get("incident_id")
 
-                # Check for duplicates independently of validation errors
                 if (
                     incident_id
                     and incident_id in seen_incident_ids
@@ -67,21 +62,16 @@ def run_ingestion(input_path, output_dir):
                 if errors:
                     rejected_row = row.copy()
                     rejected_row["validation_errors"] = "; ".join(errors)
-
                     rejected_records.append(rejected_row)
                     rejection_reasons.update(errors)
-
                 else:
                     valid_records.append(row)
                     seen_incident_ids.add(incident_id)
 
     except Exception:
-        logger.exception(
-            "Failed to read or validate input file."
-        )
+        logger.exception("Failed to read or validate input file.")
         raise
 
-    # Define final and temporary output paths
     valid_path = output_dir / "valid_incidents.csv"
     rejected_path = output_dir / "rejected_incidents.csv"
 
@@ -91,20 +81,9 @@ def run_ingestion(input_path, output_dir):
     rejected_fields = fieldnames + ["validation_errors"]
 
     try:
-        # Write both temporary files first
-        write_csv(
-            valid_records,
-            fieldnames,
-            valid_temp_path
-        )
+        write_csv(valid_records, fieldnames, valid_temp_path)
+        write_csv(rejected_records, rejected_fields, rejected_temp_path)
 
-        write_csv(
-            rejected_records,
-            rejected_fields,
-            rejected_temp_path
-        )
-
-        # Publish the completed files
         valid_temp_path.replace(valid_path)
         rejected_temp_path.replace(rejected_path)
 
@@ -115,33 +94,34 @@ def run_ingestion(input_path, output_dir):
         raise
 
     finally:
-        # Clean up temporary files if they still exist
-        for temp_path in (
-            valid_temp_path,
-            rejected_temp_path
-        ):
+        for temp_path in (valid_temp_path, rejected_temp_path):
             try:
                 temp_path.unlink(missing_ok=True)
             except OSError:
                 logger.exception(
                     "Failed to clean up temporary file: %s",
-                    temp_path
+                    temp_path,
                 )
 
-    # Calculate quality metrics
     total = len(valid_records) + len(rejected_records)
     accepted = len(valid_records)
     rejected = len(rejected_records)
 
-    acceptance_rate = (
-        accepted / total * 100 if total else 0
-    )
+    acceptance_rate = accepted / total * 100 if total else 0
+    rejection_rate = rejected / total * 100 if total else 0
 
-    rejection_rate = (
-        rejected / total * 100 if total else 0
-    )
+    logger.info("Total records: %d", total)
+    logger.info("Accepted records: %d", accepted)
+    logger.info("Rejected records: %d", rejected)
 
-    # Print ingestion report
+    if rejected:
+        logger.warning(
+            "%d records were rejected during validation.",
+            rejected,
+        )
+
+    logger.info("Ingestion process completed successfully.")
+
     print("\n=== DATA QUALITY REPORT ===")
     print(f"Total records:       {total}")
     print(f"Accepted records:    {accepted}")
@@ -160,37 +140,28 @@ def run_ingestion(input_path, output_dir):
     print(f"\nValid output: {valid_path}")
     print(f"Rejected output: {rejected_path}")
 
-    # Log ingestion summary
-    logger.info("Total records: %d", total)
-    logger.info("Accepted records: %d", accepted)
-    logger.info("Rejected records: %d", rejected)
-
-    if rejected:
-        logger.warning(
-            "%d records were rejected during validation.",
-            rejected
-        )
-
-    logger.info(
-        "Ingestion process completed successfully."
-    )
+    return {
+        "total_records": total,
+        "accepted_records": accepted,
+        "rejected_records": rejected,
+        "acceptance_rate": acceptance_rate,
+        "rejection_rate": rejection_rate,
+        "valid_file": valid_path,
+        "rejected_file": rejected_path,
+        "rejection_reasons": dict(rejection_reasons),
+    }
 
 
 if __name__ == "__main__":
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S"
+        datefmt="%Y-%m-%d %H:%M:%S",
     )
 
     project_root = Path(__file__).resolve().parent.parent
 
-    input_file = (
-        project_root / "data" / "sample" / "incidents.csv"
-    )
-
-    output_directory = (
-        project_root / "data" / "processed"
-    )
+    input_file = project_root / "data" / "sample" / "incidents.csv"
+    output_directory = project_root / "data" / "processed"
 
     run_ingestion(input_file, output_directory)
