@@ -302,3 +302,27 @@ def test_pipeline_records_all_rejection_reasons_for_duplicate_invalid_record(
 
     assert "Invalid severity" in errors
     assert "Duplicate incident_id" in errors
+
+
+def test_pipeline_is_idempotent_across_repeated_runs(tmp_path):
+    input_file = create_input_file(tmp_path)
+    output_dir = tmp_path / "output"
+
+    # First ingestion run
+    run_ingestion(input_file, output_dir)
+
+    valid_path = output_dir / "valid_incidents.csv"
+    rejected_path = output_dir / "rejected_incidents.csv"
+
+    first_valid_output = valid_path.read_bytes()
+    first_rejected_output = rejected_path.read_bytes()
+
+    # Second ingestion run using the same input
+    run_ingestion(input_file, output_dir)
+
+    second_valid_output = valid_path.read_bytes()
+    second_rejected_output = rejected_path.read_bytes()
+
+    # Verify that both outputs remain identical
+    assert first_valid_output == second_valid_output
+    assert first_rejected_output == second_rejected_output
